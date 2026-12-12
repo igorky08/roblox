@@ -1,0 +1,831 @@
+<?xml version="1.0" encoding="utf-8"?>
+<roblox version="4"><Item class="Workspace" referent="RBX5"><Properties><string name="Name">Workspace</string></Properties><Item class="Model" referent="RBX2"><Properties><string name="Name">Labyrinthe</string></Properties></Item><Item class="Model" referent="RBX3"><Properties><string name="Name">Bloc</string></Properties></Item><Item class="Folder" referent="RBX4"><Properties><string name="Name">Grievers</string></Properties></Item><Item class="SpawnLocation" referent="RBX1"><Properties><string name="Name">SpawnLocation</string><CoordinateFrame name="CFrame"><X>0</X><Y>2</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><Vector3 name="size"><X>12</X><Y>1</Y><Z>12</Z></Vector3><bool name="Anchored">true</bool><bool name="Neutral">true</bool></Properties></Item></Item><Item class="ReplicatedStorage" referent="RBX10"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX7"><Properties><string name="Name">Modules</string></Properties><Item class="ModuleScript" referent="RBX6"><Properties><string name="Name">Config</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- Config : TOUTE la tuning du jeu Le Labyrinthe. Modifie uniquement ce fichier.
+
+local Config = {}
+
+-- ══════════════ CYCLE JOUR / NUIT ══════════════
+Config.Cycle = {
+	DureeJour = 480,          -- secondes de "jour" (8 min, comme dans le film)
+	DureeNuit = 240,          -- secondes de "nuit" (4 min)
+	DureeTransition = 60,     -- aube et crépuscule (60 s chacun)
+	ClockTimeDebutJour = 7,   -- lever du soleil
+	ClockTimeCrepuscule = 18.5,
+	ClockTimeFinNuit = 5,     -- fin de la nuit, avant l'aube
+	AlerteFermeture = 60,     -- secondes AVANT la nuit où l'alarme des portes sonne
+}
+
+-- ══════════════ AMBIANCE (identité visuelle du film) ══════════════
+Config.Ambiance = {
+	Jour = {
+		Brightness = 2.2,
+		FogEnd = 800,
+		FogStart = 60,
+		OutdoorAmbient = Color3.fromRGB(140, 140, 125),
+		AtmosphereDensity = 0.35,
+		TintColor = Color3.fromRGB(255, 244, 225),
+	},
+	Crepuscule = {
+		Brightness = 1.2,
+		FogEnd = 150,
+		FogStart = 0,
+		OutdoorAmbient = Color3.fromRGB(120, 90, 60),
+		AtmosphereDensity = 0.5,
+		TintColor = Color3.fromRGB(255, 170, 100),
+	},
+	Nuit = {
+		Brightness = 1,
+		FogEnd = 80,
+		FogStart = 0,
+		OutdoorAmbient = Color3.fromRGB(30, 40, 45),
+		AtmosphereDensity = 0.65,
+		TintColor = Color3.fromRGB(150, 190, 200),
+	},
+	Aube = {
+		Brightness = 1.8,
+		FogEnd = 400,
+		FogStart = 20,
+		OutdoorAmbient = Color3.fromRGB(150, 140, 120),
+		AtmosphereDensity = 0.45,
+		TintColor = Color3.fromRGB(255, 230, 200),
+	},
+}
+
+-- ══════════════ MAP ══════════════
+Config.Map = {
+	TailleLabyrinthe = 2000,  -- studs (côté du carré total)
+	TailleSection = 250,      -- repère visuel des sections (teintes alternées)
+	HauteurMurs = 130,        -- plus haut que la caméra : on ne voit jamais par-dessus
+	LargeurCouloir = 40,
+	EpaisseurMurs = 4,
+	SeedFixe = nil,           -- nil = seed aléatoire par serveur ; mets un nombre pour tester
+	TailleBloc = 480,         -- 12 cellules de 40
+}
+
+-- ══════════════ PORTES ══════════════
+Config.Porte = {
+	DureeAnimation = 30,      -- secondes pour coulisser complètement
+}
+
+-- ══════════════ GRIEVERS ══════════════
+Config.Griever = {
+	NombreNuit = 3,
+	VitessePatrouille = 10,
+	VitessePoursuite = 21,
+	Degats = 25,
+	PorteeDetection = 80,
+	PorteeOuie = 40,
+}
+
+-- ══════════════ SURVIE (réservé pour les prochains systèmes) ══════════════
+Config.Survie = {
+	FaimMax = 100,
+	SoifMax = 100,
+	EnduranceMax = 100,
+	VitesseFaimParMinute = 2,
+	VitesseSoifParMinute = 3,
+}
+
+return Config
+</ProtectedString></Properties></Item></Item><Item class="Folder" referent="RBX9"><Properties><string name="Name">Remotes</string></Properties><Item class="RemoteEvent" referent="RBX8"><Properties><string name="Name">CycleState</string></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX15"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX11"><Properties><string name="Name">MapGen</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- MapGen : génère le Bloc (fidèle au film) + le labyrinthe procédural au démarrage.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Modules.Config)
+
+local M = Config.Map
+local CELL = M.LargeurCouloir
+local N = math.floor(M.TailleLabyrinthe / CELL)
+local HALF = (N * CELL) / 2
+local BLOC = math.floor(M.TailleBloc / CELL)
+local BLOC_START = math.floor((N - BLOC) / 2) + 1
+local BLOC_END = BLOC_START + BLOC - 1
+local H = M.HauteurMurs
+local DEMI_BLOC = (BLOC * CELL) / 2
+
+local SEED = M.SeedFixe or math.floor((os.clock() % 1) * 1e9)
+local rng = Random.new(SEED)
+print("[MapGen] Seed du labyrinthe : " .. SEED)
+
+local labyrinthe = workspace:WaitForChild("Labyrinthe")
+local bloc = workspace:WaitForChild("Bloc")
+
+-- ══════════ TERRAIN ══════════
+local terrain = workspace.Terrain
+terrain:FillBlock(CFrame.new(0, -4, 0), Vector3.new(N * CELL + 80, 8, N * CELL + 80), Enum.Material.Slate)
+terrain:FillBlock(CFrame.new(0, -4, 0), Vector3.new(BLOC * CELL, 8, BLOC * CELL), Enum.Material.Grass)
+
+-- ══════════ AIDES ══════════
+local nbMurs = 0
+local function piece(parent, taille, cframe, couleur, materiau)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.Size = taille
+	p.CFrame = cframe
+	p.Color = couleur or Color3.fromRGB(122, 116, 106)
+	p.Material = materiau or Enum.Material.Concrete
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Parent = parent
+	return p
+end
+
+local function teinteSection(i, j)
+	local g = (((i - 1) // 8) + ((j - 1) // 8)) % 2 == 0 and 0 or 6
+	return Color3.fromRGB(125 + g, 118 + g, 106 + g)
+end
+
+-- ══════════ MURS D'ENCEINTE DU BLOC (failles des 4 portes) ══════════
+local epaisseur = M.EpaisseurMurs
+local segment = (BLOC * CELL - 80) / 2
+local cote = (DEMI_BLOC + 40) / 2
+piece(bloc, Vector3.new(segment, H, epaisseur), CFrame.new(-cote, H / 2, -DEMI_BLOC))
+piece(bloc, Vector3.new(segment, H, epaisseur), CFrame.new(cote, H / 2, -DEMI_BLOC))
+piece(bloc, Vector3.new(segment, H, epaisseur), CFrame.new(-cote, H / 2, DEMI_BLOC))
+piece(bloc, Vector3.new(segment, H, epaisseur), CFrame.new(cote, H / 2, DEMI_BLOC))
+piece(bloc, Vector3.new(epaisseur, H, segment), CFrame.new(-DEMI_BLOC, H / 2, -cote))
+piece(bloc, Vector3.new(epaisseur, H, segment), CFrame.new(-DEMI_BLOC, H / 2, cote))
+piece(bloc, Vector3.new(epaisseur, H, segment), CFrame.new(DEMI_BLOC, H / 2, -cote))
+piece(bloc, Vector3.new(epaisseur, H, segment), CFrame.new(DEMI_BLOC, H / 2, cote))
+
+-- Lierre sur les murs du Bloc (comme dans le film)
+for _ = 1, 50 do
+	local coteIvy = rng:NextInteger(1, 4)
+	local t = rng:NextNumber(-200, 200)
+	local hL = rng:NextInteger(20, 80)
+	local pos
+	if coteIvy == 1 then
+		pos = Vector3.new(t, hL / 2, -DEMI_BLOC + 2.4)
+	elseif coteIvy == 2 then
+		pos = Vector3.new(t, hL / 2, DEMI_BLOC - 2.4)
+	elseif coteIvy == 3 then
+		pos = Vector3.new(-DEMI_BLOC + 2.4, hL / 2, t)
+	else
+		pos = Vector3.new(DEMI_BLOC - 2.4, hL / 2, t)
+	end
+	local vertical = coteIvy &lt;= 2
+	piece(
+		bloc,
+		Vector3.new(
+			vertical and rng:NextInteger(10, 24) or 0.7,
+			hL,
+			vertical and 0.7 or rng:NextInteger(10, 24)
+		),
+		CFrame.new(pos),
+		Color3.fromRGB(58, 88, 46),
+		Enum.Material.Grass
+	)
+end
+
+-- ══════════ LES 4 PORTES (panneaux qui coulissent dans les murs) ══════════
+local function creerPorte(nom, centre, along)
+	local modele = Instance.new("Model")
+	modele.Name = nom
+	for k = -1, 1, 2 do
+		local panneau = Instance.new("Part")
+		panneau.Name = (k &lt; 0) and "A" or "B"
+		panneau.Anchored = true
+		panneau.Material = Enum.Material.Concrete
+		panneau.Color = Color3.fromRGB(108, 102, 94)
+		panneau.Size = Vector3.new((along.X ~= 0) and 40 or 4, H, (along.Z ~= 0) and 40 or 4)
+		local fermee = centre + along * (k * 20)
+		local ouverte = centre + along * (k * 62)
+		panneau.CFrame = CFrame.new(ouverte)
+		modele:SetAttribute("Ferme" .. panneau.Name, fermee)
+		modele:SetAttribute("Ouvre" .. panneau.Name, ouverte)
+		panneau.Parent = modele
+	end
+	local grincement = Instance.new("Sound")
+	grincement.Name = "Grincement"
+	grincement.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+	grincement.Volume = 0.7
+	grincement.RollOffMaxDistance = 500
+	grincement.Parent = modele
+	local alarme = Instance.new("Sound")
+	alarme.Name = "Alarme"
+	alarme.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+	alarme.Looped = true
+	alarme.Volume = 0.6
+	alarme.RollOffMaxDistance = 500
+	alarme.Parent = modele
+	modele.Parent = bloc
+	return modele
+end
+
+creerPorte("PorteNord", Vector3.new(0, H / 2, -DEMI_BLOC), Vector3.new(1, 0, 0))
+creerPorte("PorteSud", Vector3.new(0, H / 2, DEMI_BLOC), Vector3.new(1, 0, 0))
+creerPorte("PorteOuest", Vector3.new(-DEMI_BLOC, H / 2, 0), Vector3.new(0, 0, 1))
+creerPorte("PorteEst", Vector3.new(DEMI_BLOC, H / 2, 0), Vector3.new(0, 0, 1))
+
+-- ══════════ LE BLOC — BÂTIMENTS (fidèles au film) ══════════
+
+-- La Cabane (hutte sur pilotis, 2 niveaux, escalier extérieur)
+local cabane = Instance.new("Model")
+cabane.Name = "Cabane"
+cabane.Parent = bloc
+local bois = Color3.fromRGB(110, 82, 55)
+local function pieceCabane(taille, cframe, couleur, materiau)
+	return piece(cabane, taille, cframe, couleur, materiau or Enum.Material.WoodPlanks)
+end
+for _, off in ipairs({Vector3.new(-14, 0, -10), Vector3.new(14, 0, -10), Vector3.new(-14, 0, 10), Vector3.new(14, 0, 10)}) do
+	pieceCabane(Vector3.new(2, 6, 2), CFrame.new(-150, 3, -150) * CFrame.new(off), bois, Enum.Material.Wood)
+end
+pieceCabane(Vector3.new(36, 1.5, 28), CFrame.new(-150, 6.75, -150))
+pieceCabane(Vector3.new(36, 14, 1), CFrame.new(-150, 14.5, -163.5))
+pieceCabane(Vector3.new(1, 14, 28), CFrame.new(-167.5, 14.5, -150))
+pieceCabane(Vector3.new(1, 14, 28), CFrame.new(-132.5, 14.5, -150))
+pieceCabane(Vector3.new(14, 14, 1), CFrame.new(-160, 14.5, -136.5))
+pieceCabane(Vector3.new(14, 14, 1), CFrame.new(-140, 14.5, -136.5))
+pieceCabane(Vector3.new(38, 1, 30), CFrame.new(-150, 22, -150), Color3.fromRGB(70, 52, 35))
+pieceCabane(Vector3.new(18, 9, 14), CFrame.new(-150, 27, -154))
+pieceCabane(Vector3.new(20, 1, 16), CFrame.new(-150, 32, -154), Color3.fromRGB(70, 52, 35))
+for k = 1, 10 do
+	pieceCabane(Vector3.new(5, 0.6, 2.2), CFrame.new(-150, 0.3 + k * 2.1, -122 - k * 1.4), bois, Enum.Material.Wood)
+end
+
+-- Les Jardins (enclos de poteaux, terre et cultures)
+local jardins = Instance.new("Model")
+jardins.Name = "Jardins"
+jardins.Parent = bloc
+piece(jardins, Vector3.new(60, 1, 60), CFrame.new(150, 0, -120), Color3.fromRGB(88, 62, 42), Enum.Material.Ground)
+for t = -30, 30, 7.5 do
+	piece(jardins, Vector3.new(1, 6, 1), CFrame.new(150 + t, 3, -150), nil, Enum.Material.Wood)
+	piece(jardins, Vector3.new(1, 6, 1), CFrame.new(150 + t, 3, -90), nil, Enum.Material.Wood)
+	piece(jardins, Vector3.new(1, 6, 1), CFrame.new(120, 3, -120 + t), nil, Enum.Material.Wood)
+	piece(jardins, Vector3.new(1, 6, 1), CFrame.new(180, 3, -120 + t), nil, Enum.Material.Wood)
+end
+for r = -20, 20, 10 do
+	piece(jardins, Vector3.new(50, 1.5, 2), CFrame.new(150, 1.25, -120 + r), Color3.fromRGB(70, 120, 55), Enum.Material.Grass)
+end
+
+-- La Réserve (baraquement ouvert avec étagères)
+local reserve = Instance.new("Model")
+reserve.Name = "Reserve"
+reserve.Parent = bloc
+piece(reserve, Vector3.new(24, 1, 18), CFrame.new(150, 0.5, 150))
+piece(reserve, Vector3.new(24, 12, 1), CFrame.new(150, 7, 158.5))
+piece(reserve, Vector3.new(1, 12, 18), CFrame.new(138.5, 7, 150))
+piece(reserve, Vector3.new(1, 12, 18), CFrame.new(161.5, 7, 150))
+piece(reserve, Vector3.new(26, 1, 20), CFrame.new(150, 13.5, 150), Color3.fromRGB(70, 52, 35))
+for n = 1, 3 do
+	piece(reserve, Vector3.new(20, 0.6, 4), CFrame.new(150, 2 + n * 3, 155), nil, Enum.Material.Wood)
+end
+
+-- Le Puits central (pierre, fermé, seau et poulie)
+local puits = Instance.new("Model")
+puits.Name = "Puits"
+puits.Parent = bloc
+piece(puits, Vector3.new(6, 9, 9), CFrame.new(0, 3, 0) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(130, 128, 122), Enum.Material.Slate)
+piece(puits, Vector3.new(1, 8, 1), CFrame.new(-5, 4, 0), nil, Enum.Material.Wood)
+piece(puits, Vector3.new(1, 8, 1), CFrame.new(5, 4, 0), nil, Enum.Material.Wood)
+piece(puits, Vector3.new(12, 1, 1), CFrame.new(0, 8.5, 0), nil, Enum.Material.Wood)
+piece(puits, Vector3.new(2, 2, 2), CFrame.new(0, 6, 0), Color3.fromRGB(90, 70, 50), Enum.Material.Wood)
+
+-- Le feu de camp
+local feu = Instance.new("Model")
+feu.Name = "FeuDeCamp"
+feu.Parent = bloc
+piece(feu, Vector3.new(6, 1, 1), CFrame.new(60, 0.5, 40) * CFrame.Angles(0, 0, math.rad(12)), nil, Enum.Material.Wood)
+piece(feu, Vector3.new(6, 1, 1), CFrame.new(60, 0.5, 40) * CFrame.Angles(0, math.rad(60), math.rad(-12)), nil, Enum.Material.Wood)
+piece(feu, Vector3.new(6, 1, 1), CFrame.new(60, 0.5, 40) * CFrame.Angles(0, math.rad(120), math.rad(12)), nil, Enum.Material.Wood)
+piece(feu, Vector3.new(2, 0.8, 2), CFrame.new(60, 0.4, 40), Color3.fromRGB(255, 140, 50), Enum.Material.Neon)
+local lumiereFeu = Instance.new("PointLight")
+lumiereFeu.Color = Color3.fromRGB(255, 150, 60)
+lumiereFeu.Range = 25
+lumiereFeu.Brightness = 2
+lumiereFeu.Parent = feu:FindFirstChildWhichIsA("Part")
+
+-- Le coin des hammacs
+local repos = Instance.new("Model")
+repos.Name = "CoinHammacs"
+repos.Parent = bloc
+for k = 0, 2 do
+	local z = 80 + k * 14
+	piece(repos, Vector3.new(1, 7, 1), CFrame.new(40, 3.5, z), nil, Enum.Material.Wood)
+	piece(repos, Vector3.new(1, 7, 1), CFrame.new(50, 3.5, z), nil, Enum.Material.Wood)
+	piece(repos, Vector3.new(8, 0.4, 3), CFrame.new(45, 4.2, z), Color3.fromRGB(120, 150, 190), Enum.Material.Fabric)
+end
+
+-- Le cimetière (croix en bois)
+local cimetiere = Instance.new("Model")
+cimetiere.Name = "Cimetiere"
+cimetiere.Parent = bloc
+for k = 0, 4 do
+	local x = -175 + k * 12
+	piece(cimetiere, Vector3.new(1, 5, 0.4), CFrame.new(x, 2.5, 150), nil, Enum.Material.Wood)
+	piece(cimetiere, Vector3.new(2.6, 0.4, 0.4), CFrame.new(x, 3.8, 150), nil, Enum.Material.Wood)
+end
+
+-- ══════════ LE LABYRINTHE PROCÉDURAL ══════════
+local function estCelluleBloc(i, j)
+	return i &gt;= BLOC_START and i &lt;= BLOC_END and j &gt;= BLOC_START and j &lt;= BLOC_END
+end
+
+local walls = {}
+local visite = {}
+for i = 1, N do
+	walls[i] = {}
+	visite[i] = {}
+	for j = 1, N do
+		walls[i][j] = { N = true, E = true, S = true, O = true }
+		visite[i][j] = estCelluleBloc(i, j)
+	end
+end
+
+-- Recursive backtracker (itératif) sur toutes les cellules "couloir"
+local DIRS = {
+	{ n = "N", di = 0, dj = -1, opp = "S" },
+	{ n = "S", di = 0, dj = 1, opp = "N" },
+	{ n = "E", di = 1, dj = 0, opp = "O" },
+	{ n = "O", di = -1, dj = 0, opp = "E" },
+}
+local pile = {}
+local di, dj = 1, 1
+for i = 1, N do
+	local trouve = false
+	for j = 1, N do
+		if not visite[i][j] then
+			di, dj = i, j
+			trouve = true
+			break
+		end
+	end
+	if trouve then break end
+end
+visite[di][dj] = true
+table.insert(pile, { di, dj })
+while #pile &gt; 0 do
+	local sommet = pile[#pile]
+	local ci, cj = sommet[1], sommet[2]
+	local options = {}
+	for _, d in ipairs(DIRS) do
+		local ni, nj = ci + d.di, cj + d.dj
+		if ni &gt;= 1 and ni &lt;= N and nj &gt;= 1 and nj &lt;= N and not visite[ni][nj] then
+			table.insert(options, d)
+		end
+	end
+	if #options &gt; 0 then
+		local d = options[rng:NextInteger(1, #options)]
+		local ni, nj = ci + d.di, cj + d.dj
+		walls[ci][cj][d.n] = false
+		walls[ni][nj][d.opp] = false
+		visite[ni][nj] = true
+		table.insert(pile, { ni, nj })
+	else
+		table.remove(pile)
+	end
+end
+
+-- Ouvrir les 4 portes (2 cellules de large) vers le Bloc
+local MILIEU1 = math.floor(N / 2)
+local MILIEU2 = MILIEU1 + 1
+walls[MILIEU1][BLOC_START - 1].S = false
+walls[MILIEU2][BLOC_START - 1].S = false
+walls[MILIEU1][BLOC_END + 1].N = false
+walls[MILIEU2][BLOC_END + 1].N = false
+walls[BLOC_START - 1][MILIEU1].E = false
+walls[BLOC_START - 1][MILIEU2].E = false
+walls[BLOC_END + 1][MILIEU1].O = false
+walls[BLOC_END + 1][MILIEU2].O = false
+
+-- Dessiner les murs (+ lierre aléatoire, comme dans le film)
+local function dessinerMur(cframe, taille, teinte)
+	piece(labyrinthe, taille, cframe, teinte)
+	nbMurs += 1
+	if rng:NextNumber() &lt; 0.18 then
+		local hL = rng:NextInteger(20, 70)
+		local leLongDeX = taille.X &gt; taille.Z
+		local largeur = (leLongDeX and taille.X or taille.Z) * 0.7
+		local decalage = (rng:NextInteger(0, 1) == 0) and 2.3 or -2.3
+		local cf = cframe * CFrame.new(
+			leLongDeX and 0 or decalage,
+			0,
+			leLongDeX and decalage or 0
+		)
+		piece(
+			labyrinthe,
+			Vector3.new(leLongDeX and largeur or 0.6, hL, leLongDeX and 0.6 or largeur),
+			cf,
+			Color3.fromRGB(60, 92, 48),
+			Enum.Material.Grass
+		)
+	end
+end
+
+for i = 1, N do
+	for j = 1, N do
+		if not estCelluleBloc(i, j) then
+			local teinte = teinteSection(i, j)
+			if walls[i][j].E and not estCelluleBloc(i + 1, j) then
+				dessinerMur(
+					CFrame.new(-HALF + i * CELL, H / 2, -HALF + (j - 0.5) * CELL),
+					Vector3.new(M.EpaisseurMurs, H, CELL),
+					teinte
+				)
+			end
+			if walls[i][j].S and not estCelluleBloc(i, j + 1) then
+				dessinerMur(
+					CFrame.new(-HALF + (i - 0.5) * CELL, H / 2, -HALF + j * CELL),
+					Vector3.new(CELL, H, M.EpaisseurMurs),
+					teinte
+				)
+			end
+			if i == 1 and walls[i][j].O then
+				dessinerMur(
+					CFrame.new(-HALF, H / 2, -HALF + (j - 0.5) * CELL),
+					Vector3.new(M.EpaisseurMurs, H, CELL),
+					teinte
+				)
+			end
+			if j == 1 and walls[i][j].N then
+				dessinerMur(
+					CFrame.new(-HALF + (i - 0.5) * CELL, H / 2, -HALF),
+					Vector3.new(CELL, H, M.EpaisseurMurs),
+					teinte
+				)
+			end
+		end
+	end
+end
+
+print(("[MapGen] Map générée : %d murs de labyrinthe, seed %d"):format(nbMurs, SEED))
+</ProtectedString></Properties></Item><Item class="Script" referent="RBX12"><Properties><string name="Name">DayNightCycle</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- DayNightCycle : cycle jour/nuit fidèle à l'ambiance du film.
+-- Phases : JOUR -&gt; CREPUSCULE -&gt; NUIT -&gt; AUBE -&gt; (boucle)
+
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Config = require(ReplicatedStorage.Modules.Config)
+local CycleRemote = ReplicatedStorage.Remotes.CycleState
+
+-- Décor d'ambiance (créé une seule fois)
+if not Lighting:FindFirstChildOfClass("Atmosphere") then
+	local atmo = Instance.new("Atmosphere")
+	atmo.Density = 0.35
+	atmo.Parent = Lighting
+end
+if not Lighting:FindFirstChildOfClass("Sky") then
+	local sky = Instance.new("Sky")
+	sky.StarCount = 3000
+	sky.SunAngularSize = 12
+	sky.MoonAngularSize = 8
+	sky.Parent = Lighting
+end
+if not Lighting:FindFirstChild("FilmGrade") then
+	local grade = Instance.new("ColorCorrectionEffect")
+	grade.Name = "FilmGrade"
+	grade.Parent = Lighting
+end
+
+-- Événements de phase (les autres scripts serveur écoutent ces BindableEvents)
+local Phases = {}
+for _, nom in ipairs({"Jour", "Crepuscule", "Nuit", "Aube"}) do
+	local ev = Instance.new("BindableEvent")
+	ev.Name = nom
+	ev.Parent = script
+	Phases[nom] = ev
+end
+local Alerte = Instance.new("BindableEvent")
+Alerte.Name = "AlerteFermeture"
+Alerte.Parent = script
+
+local API = {}
+API.PhaseCommencee = Phases
+API.AlerteFermeture = Alerte
+API.PhaseActuelle = "Jour"
+API.NombreJours = 1
+shared.LabyrintheCycle = API
+
+local function appliquerAmbiance(params, duree)
+	local info = TweenInfo.new(duree, Enum.EasingStyle.Linear)
+	TweenService:Create(Lighting, info, {
+		Brightness = params.Brightness,
+		FogEnd = params.FogEnd,
+		FogStart = params.FogStart,
+		OutdoorAmbient = params.OutdoorAmbient,
+	}):Play()
+	TweenService:Create(Lighting:FindFirstChildOfClass("Atmosphere"), info, {
+		Density = params.AtmosphereDensity,
+	}):Play()
+	local grade = Lighting:FindFirstChild("FilmGrade")
+	if grade then
+		TweenService:Create(grade, info, { TintColor = params.TintColor }):Play()
+	end
+end
+
+local function animerTemps(de, vers, duree, phase)
+	appliquerAmbiance(Config.Ambiance[phase], duree)
+	Lighting.ClockTime = de
+	local tween = TweenService:Create(Lighting, TweenInfo.new(duree, Enum.EasingStyle.Linear), {
+		ClockTime = vers,
+	})
+	CycleRemote:FireAllClients(phase, API.NombreJours)
+	tween:Play()
+	tween.Completed:Wait()
+end
+
+Players.PlayerAdded:Connect(function(joueur)
+	CycleRemote:FireClient(joueur, API.PhaseActuelle, API.NombreJours)
+end)
+
+task.spawn(function()
+	while true do
+		API.PhaseActuelle = "Jour"
+		Phases.Jour:Fire(API.NombreJours)
+		animerTemps(Config.Cycle.ClockTimeDebutJour, Config.Cycle.ClockTimeCrepuscule, Config.Cycle.DureeJour, "Jour")
+
+		Alerte:Fire() -- alarme des portes : la fermeture arrive
+
+		API.PhaseActuelle = "Crepuscule"
+		Phases.Crepuscule:Fire(API.NombreJours)
+		animerTemps(Config.Cycle.ClockTimeCrepuscule, 20, Config.Cycle.DureeTransition, "Crepuscule")
+
+		API.PhaseActuelle = "Nuit"
+		Phases.Nuit:Fire(API.NombreJours)
+		animerTemps(20, 24, Config.Cycle.DureeNuit / 2, "Nuit")
+		animerTemps(0, Config.Cycle.ClockTimeFinNuit, Config.Cycle.DureeNuit / 2, "Nuit")
+
+		API.NombreJours += 1
+		API.PhaseActuelle = "Aube"
+		Phases.Aube:Fire(API.NombreJours)
+		animerTemps(Config.Cycle.ClockTimeFinNuit, Config.Cycle.ClockTimeDebutJour, Config.Cycle.DureeTransition, "Aube")
+	end
+end)
+
+print("[Labyrinthe] Cycle jour/nuit démarré — Jour n°1")
+</ProtectedString></Properties></Item><Item class="Script" referent="RBX13"><Properties><string name="Name">MazeDoors</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- MazeDoors : portes ouvertes le jour, alarme au crépuscule, fermeture la nuit.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Config = require(ReplicatedStorage.Modules.Config)
+
+local bloc = workspace:WaitForChild("Bloc")
+local cycle = shared.LabyrintheCycle
+while not cycle do
+	task.wait(0.5)
+	cycle = shared.LabyrintheCycle
+end
+
+local DUREE = Config.Porte.DureeAnimation
+local portes = {}
+for _, nom in ipairs({ "PorteNord", "PorteSud", "PorteEst", "PorteOuest" }) do
+	local m = bloc:WaitForChild(nom, 60)
+	if m then
+		table.insert(portes, m)
+	end
+end
+
+local function animer(modele, ouverture)
+	local son = modele:FindFirstChild("Grincement")
+	if son then
+		son:Play()
+	end
+	for _, nomP in ipairs({ "A", "B" }) do
+		local panneau = modele:FindFirstChild(nomP)
+		local cible = modele:GetAttribute((ouverture and "Ouvre" or "Ferme") .. nomP)
+		if panneau and cible then
+			TweenService:Create(panneau, TweenInfo.new(DUREE, Enum.EasingStyle.Linear), {
+				Position = cible,
+			}):Play()
+		end
+	end
+end
+
+local function definirAlarme(active)
+	for _, m in ipairs(portes) do
+		local alarme = m:FindFirstChild("Alarme")
+		if alarme then
+			if active then
+				alarme:Play()
+			else
+				alarme:Stop()
+			end
+		end
+	end
+end
+
+-- 60 s avant la nuit : alarme, puis fermeture à la fin du crépuscule
+cycle.AlerteFermeture.Event:Connect(function()
+	definirAlarme(true)
+	task.wait(Config.Cycle.DureeTransition)
+	definirAlarme(false)
+	for _, m in ipairs(portes) do
+		animer(m, false)
+	end
+	print("[Labyrinthe] Les portes du labyrinthe se sont fermées.")
+end)
+
+-- À l'aube : réouverture
+cycle.PhaseCommencee.Aube.Event:Connect(function()
+	for _, m in ipairs(portes) do
+		animer(m, true)
+	end
+	print("[Labyrinthe] Les portes du labyrinthe sont ouvertes.")
+end)
+
+print("[Labyrinthe] Système des portes prêt.")
+</ProtectedString></Properties></Item><Item class="Script" referent="RBX14"><Properties><string name="Name">GrieverAI</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- GrieverAI : les monstres de la nuit. Spawn la nuit, patrouille + poursuite, despawn à l'aube.
+
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage.Modules.Config)
+
+local CELL = Config.Map.LargeurCouloir
+local N = math.floor(Config.Map.TailleLabyrinthe / CELL)
+local HALF = (N * CELL) / 2
+local BLOC = math.floor(Config.Map.TailleBloc / CELL)
+local BLOC_START = math.floor((N - BLOC) / 2) + 1
+local BLOC_END = BLOC_START + BLOC - 1
+
+local dossierGrievers = workspace:WaitForChild("Grievers")
+local rng = Random.new()
+local actifs = {}
+
+local function dansLabyrinthe(pos)
+	local demiBloc = Config.Map.TailleBloc / 2
+	return math.abs(pos.X) &lt;= HALF
+		and math.abs(pos.Z) &lt;= HALF
+		and (math.abs(pos.X) &gt; demiBloc or math.abs(pos.Z) &gt; demiBloc)
+end
+
+local function estCelluleBloc(i, j)
+	return i &gt;= BLOC_START and i &lt;= BLOC_END and j &gt;= BLOC_START and j &lt;= BLOC_END
+end
+
+local function celluleAleatoire()
+	local i, j
+	repeat
+		i = rng:NextInteger(1, N)
+		j = rng:NextInteger(1, N)
+	until not estCelluleBloc(i, j)
+	return Vector3.new(-HALF + (i - 0.5) * CELL, 0, -HALF + (j - 0.5) * CELL)
+end
+
+local function construireGriever(position)
+	local modele = Instance.new("Model")
+	modele.Name = "Griever"
+	local racine = Instance.new("Part")
+	racine.Name = "HumanoidRootPart"
+	racine.Size = Vector3.new(8, 10, 14)
+	racine.Color = Color3.fromRGB(38, 38, 42)
+	racine.Material = Enum.Material.Metal
+	racine.CFrame = CFrame.new(position + Vector3.new(0, 6, 0))
+	racine.Parent = modele
+	for k = -1, 1, 2 do
+		local oeil = Instance.new("Part")
+		oeil.Name = "Oeil"
+		oeil.Size = Vector3.new(1.4, 1.4, 1.4)
+		oeil.Color = Color3.fromRGB(255, 60, 40)
+		oeil.Material = Enum.Material.Neon
+		oeil.CanCollide = false
+		oeil.CFrame = racine.CFrame * CFrame.new(2.4 * k, 2.5, -7.2)
+		oeil.Parent = modele
+		local soudure = Instance.new("WeldConstraint")
+		soudure.Part0 = racine
+		soudure.Part1 = oeil
+		soudure.Parent = oeil
+	end
+	local humain = Instance.new("Humanoid")
+	humain.MaxHealth = 500
+	humain.Health = 500
+	humain.WalkSpeed = Config.Griever.VitessePatrouille
+	humain.Parent = modele
+	modele.PrimaryPart = racine
+	modele.Parent = dossierGrievers
+	racine:SetNetworkOwner(nil)
+	return modele
+end
+
+local function cheminVers(depart, arrivee)
+	local path = PathfindingService:CreatePath({ AgentRadius = 5, AgentHeight = 12, AgentCanJump = false })
+	local ok = pcall(path.ComputeAsync, path, depart, arrivee)
+	if ok and path.Status == Enum.PathStatus.Success then
+		return path:GetWaypoints()
+	end
+	return nil
+end
+
+local function suivreChemin(humain, racine, points, timeout)
+	for _, point in ipairs(points) do
+		humain:MoveTo(point.Position)
+		local t0 = os.clock()
+		while (racine.Position - point.Position).Magnitude &gt; 6 and os.clock() - t0 &lt; timeout do
+			task.wait(0.1)
+		end
+	end
+end
+
+local function boucleGriever(griever)
+	local humain = griever:FindFirstChildOfClass("Humanoid")
+	local racine = griever.PrimaryPart
+	if not humain or not racine then
+		return
+	end
+	local derniereAttaque = 0
+	while griever.Parent and humain.Health &gt; 0 do
+		-- Détection : le plus proche joueur DANS le labyrinthe
+		local meilleure, distanceMin = nil, Config.Griever.PorteeDetection + Config.Griever.PorteeOuie
+		for _, joueur in ipairs(Players:GetPlayers()) do
+			local perso = joueur.Character
+			local torse = perso and perso:FindFirstChild("HumanoidRootPart")
+			local h = perso and perso:FindFirstChildOfClass("Humanoid")
+			if torse and h and h.Health &gt; 0 and dansLabyrinthe(torse.Position) then
+				local d = (torse.Position - racine.Position).Magnitude
+				local portee = Config.Griever.PorteeDetection
+				if h.WalkSpeed &gt; 16 then
+					portee += Config.Griever.PorteeOuie -- il court : on l'entend
+				end
+				if d &lt; portee and d &lt; distanceMin then
+					meilleure = torse
+					distanceMin = d
+				end
+			end
+		end
+
+		if meilleure then
+			humain.WalkSpeed = Config.Griever.VitessePoursuite
+			local points = cheminVers(racine.Position, meilleure.Position)
+			if points then
+				suivreChemin(humain, racine, points, 1.5)
+			end
+			local d = meilleure.Position and (meilleure.Position - racine.Position).Magnitude or math.huge
+			if d &lt; 9 and time() - derniereAttaque &gt; 1.5 then
+				derniereAttaque = time()
+				local h = meilleure.Parent and meilleure.Parent:FindFirstChildOfClass("Humanoid")
+				if h then
+					h:TakeDamage(Config.Griever.Degats)
+					meilleure.AssemblyLinearVelocity = (meilleure.Position - racine.Position).Unit * 40 + Vector3.new(0, 25, 0)
+				end
+			end
+			task.wait(0.2)
+		else
+			humain.WalkSpeed = Config.Griever.VitessePatrouille
+			local points = cheminVers(racine.Position, celluleAleatoire())
+			if points then
+				suivreChemin(humain, racine, points, 2)
+			else
+				task.wait(1)
+			end
+		end
+	end
+	if griever.Parent then
+		griever:Destroy()
+	end
+end
+
+-- Branchement sur le cycle jour/nuit
+local cycle = shared.LabyrintheCycle
+while not cycle do
+	task.wait(0.5)
+	cycle = shared.LabyrintheCycle
+end
+
+cycle.PhaseCommencee.Nuit.Event:Connect(function()
+	for _ = 1, Config.Griever.NombreNuit do
+		local g = construireGriever(celluleAleatoire())
+		table.insert(actifs, g)
+		task.spawn(boucleGriever, g)
+	end
+	print("[Labyrinthe] Les Grievers sortent de leurs nids...")
+end)
+
+cycle.PhaseCommencee.Jour.Event:Connect(function()
+	for _, g in ipairs(actifs) do
+		if g.Parent then
+			g:Destroy()
+		end
+	end
+	table.clear(actifs)
+end)
+
+print("[Labyrinthe] IA des Grievers prête.")
+</ProtectedString></Properties></Item></Item><Item class="StarterGui" referent="RBX19"><Properties><string name="Name">StarterGui</string></Properties><Item class="ScreenGui" referent="RBX18"><Properties><string name="Name">HUD</string><bool name="ResetOnSpawn">false</bool></Properties><Item class="Frame" referent="RBX17"><Properties><string name="Name">TimeFrame</string><UDim2 name="Size"><XS>0</XS><XO>260</XO><YS>0</YS><YO>40</YO></UDim2><UDim2 name="Position"><XS>0</XS><XO>12</XO><YS>1</YS><YO>-52</YO></UDim2><float name="BackgroundTransparency">1</float></Properties><Item class="TextLabel" referent="RBX16"><Properties><string name="Name">PhaseLabel</string><UDim2 name="Size"><XS>1</XS><XO>0</XO><YS>1</YS><YO>0</YO></UDim2><bool name="TextScaled">true</bool><float name="BackgroundTransparency">1</float><string name="Text">Jour 1</string></Properties></Item></Item></Item></Item><Item class="StarterPlayer" referent="RBX22"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX21"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX20"><Properties><string name="Name">HUDClient</string><bool name="Disabled">false</bool><ProtectedString name="Source">--!strict
+-- HUDClient : affiche la phase et le jour dans le HUD.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local joueur = Players.LocalPlayer
+
+local CycleRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CycleState")
+local gui = joueur:WaitForChild("PlayerGui"):WaitForChild("HUD")
+local phaseLabel = gui:WaitForChild("TimeFrame"):WaitForChild("PhaseLabel")
+
+local ICONES = {
+	Jour = "☀️",
+	Crepuscule = "🌇",
+	Nuit = "🌑",
+	Aube = "🌅",
+}
+
+local function maj(phase, jours)
+	phaseLabel.Text = string.format("%s Jour %d — %s", ICONES[phase] or "", jours, phase)
+end
+
+CycleRemote.OnClientEvent:Connect(maj)
+</ProtectedString></Properties></Item></Item></Item></roblox>
